@@ -60,6 +60,67 @@ class Staged(unittest.TestCase):
         self.assertEqual(self.run_tool(), 1)  # staged, then undone in the working tree only
 
 
+class StandardInput(unittest.TestCase):
+    """Without options the diff comes from standard input. A missing one must not look like a pass."""
+    def run_tool(self, *args, **kwargs):
+        with tempfile.TemporaryDirectory() as root:
+            git(root, "init", "-q")
+            p = subprocess.run([sys.executable, TOOL, *args], cwd=root, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=60, **kwargs)
+        return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
+
+    def assert_usage(self, result):
+        code, out, err = result
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        for text in ("nothing was checked", "--base main", "--staged", "git diff | "):
+            self.assertIn(text, err)
+
+    def test_dev_null(self):
+        self.assert_usage(self.run_tool(stdin=subprocess.DEVNULL))
+
+    def test_terminal(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.assert_usage(self.run_tool(stdin=slave))
+
+    def test_closed(self):
+        self.assert_usage(self.run_tool(preexec_fn=lambda: os.close(0)))
+
+    def test_empty_pipe_is_an_unchanged_tree(self):
+        code, out, err = self.run_tool(input=b"")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "0 test file(s) compared: 0 weakened, 0 to review, 0 not checked\n")
+        self.assertIn("nothing was checked", err)
+        self.assertIn("--base main", err)
+
+    def test_empty_file_is_silent(self):  # the action redirects a file
+        with tempfile.TemporaryFile() as empty:
+            code, out, err = self.run_tool(stdin=empty)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("0 test file(s) compared", out)
+
+    def test_options_ignore_standard_input(self):
+        for stdin in ({"stdin": subprocess.DEVNULL}, {"input": b""}):
+            with self.subTest(stdin=stdin):
+                code, _, err = self.run_tool("--staged", **stdin)
+                self.assertEqual((code, err), (0, ""))
+
+    def test_diff_without_tests_has_no_note(self):
+        diff = b"diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+        code, out, err = self.run_tool(input=diff)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("0 test file(s) compared", out)
+
+    def test_silent_pipe_gets_a_hint(self):
+        p = subprocess.Popen([sys.executable, TOOL], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        self.assertIn(b"waiting for a git diff", p.stderr.readline())
+
+
 def action_script():
     with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as f:
         return textwrap.dedent(f.read().split("run: |\n", 1)[1])
