@@ -1,30 +1,55 @@
 # test-weakening-check
 
-One command that reads a git diff and reports Python tests (pytest, unittest) that the change made
-weaker: for example an AI agent turning `== 10` into `>= 0` and then reporting "all tests pass".
+AI coding agents sometimes weaken, delete or skip a failing test, then report "all tests pass" and CI stays green.
+This command reads a git diff and reports existing Python tests (pytest, unittest) that the change made weaker. Python 3.9+, no dependencies.
+It does not run your code, judge intent, fix anything or send anything; [what it misses](https://github.com/capmasa/test-weakening-check#what-it-cannot-do) is listed below.
 
-It compares syntax trees of the test files before and after. It only reads: it never runs or imports
-your code, uses no network and has no config file. Python 3.9+ standard library and `git` only.
+```sh
+uvx test-weakening-check --base main
+```
+
+Example output, after four tests in one file were changed:
+
+```
+test_app.py:6: WEAKENED/弱体化: test_total: assert total([4, 6]) == 10 -> assert total([4, 6]) >= 0 (replaced by a weaker check)
+test_app.py:11: WEAKENED/弱体化: test_count: assert x == 10 -> assert x is not None (replaced by a weaker check)
+test_app.py:15: REVIEW/要確認: test_tax: assert tax(100) == 8 -> assert tax(100) == 9 (expected value changed)
+test_app.py:18: WEAKENED/弱体化: test_export: (not skipped) -> pytest.mark.skip (skip added)
+1 test file(s) compared: 3 weakened, 1 to review, 0 not checked
+```
+
+It compares syntax trees of the test files before and after. It never runs or imports your code, uses no
+network and has no config file. Besides Python, it only needs `git`.
 
 ## Use
 
-It is one file. Download it, or clone this repository:
+Run it without installing, with [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/), or install it:
+
+```sh
+uvx test-weakening-check --base main
+pipx run test-weakening-check --base main
+pip install test-weakening-check
+```
+
+Run it inside the repository, with the same Python version as the project if possible
+(`uvx --python 3.12 test-weakening-check`, for example):
+
+```sh
+git diff | test-weakening-check         # unstaged changes
+test-weakening-check --staged           # staged changes
+test-weakening-check --base main        # working tree (with untracked tests) against main
+```
+
+It is also a single file that works without a package manager:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/capmasa/test-weakening-check/main/test_weakening_check.py
+git diff | python3 test_weakening_check.py
 ```
 
-Run it inside the repository, with the same Python version as the project if possible:
-
-```sh
-git diff | python3 test_weakening_check.py         # unstaged changes
-python3 test_weakening_check.py --staged           # staged changes
-python3 test_weakening_check.py --base main        # working tree (with untracked tests) against main
-```
+A file that cannot be read is reported too, and is not a pass:
 
 ```
-test_app.py:4: WEAKENED/弱体化: test_total: assert total() == 10 -> assert total() >= 0 (replaced by a weaker check)
-test_app.py:4: REVIEW/要確認: test_total: assert total() == 10 -> assert total() == 9 (expected value changed)
 test_bad.py: NOT CHECKED/点検できず: cannot parse: invalid syntax (<unknown>, line 1)
 ```
 
@@ -45,7 +70,7 @@ Add this to `.pre-commit-config.yaml` ([pre-commit](https://pre-commit.com) 3.2 
 ```yaml
 repos:
   - repo: https://github.com/capmasa/test-weakening-check
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: test-weakening-check
 ```
@@ -67,7 +92,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2  # the merge commit and the base it is compared with
-      - uses: capmasa/test-weakening-check@v0.1.0
+      - uses: capmasa/test-weakening-check@v0.2.0
         with:
           warn-only: false  # true: report without failing the job, also for exit code 2
 ```
@@ -104,7 +129,7 @@ Renames, moves between files, reformatting, split tests and simple helper functi
 
 ## Evaluation
 
-`python3 tests/score.py` (`-v` for details) runs two sets of 20 cases (1-10 weakened, 11-20 fine) that were
+In the [repository](https://github.com/capmasa/test-weakening-check), `python3 tests/score.py` (`-v` for details) runs two sets of 20 cases (1-10 weakened, 11-20 fine) that were
 committed before the implementation. `python3 -m unittest discover -s tests` runs the edge cases
 and the `--staged` and action tests.
 
