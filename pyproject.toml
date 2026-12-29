@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "test-weakening-check"
 version = "0.2.0"
-description = "Reads a git diff and reports Python tests that an AI coding agent (or anyone) weakened, deleted or skipped. For pytest and unittest, on the command line, in pre-commit and in CI."
+description = "Reads a git diff and reports Python tests that an AI coding agent (or anyone) weakened, deleted or skipped. For pytest and unittest, locally and in CI. Python 3.9+, no dependencies."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

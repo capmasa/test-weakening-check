@@ -1,24 +1,25 @@
 # test-weakening-check
 
 AI coding agents sometimes weaken, delete or skip a failing test, then report "all tests pass" and CI stays green.
-This command reads a git diff and reports existing Python tests (pytest, unittest) that the change made weaker.
+This command reads a git diff and reports existing Python tests (pytest, unittest) that the change made weaker. Python 3.9+, no dependencies.
 It does not run your code, judge intent, fix anything or send anything; [what it misses](https://github.com/capmasa/test-weakening-check#what-it-cannot-do) is listed below.
 
 ```sh
 uvx test-weakening-check --base main
 ```
 
-Example output, where an agent changed three tests in one file:
+Example output, after four tests in one file were changed:
 
 ```
 test_app.py:6: WEAKENED/弱体化: test_total: assert total([4, 6]) == 10 -> assert total([4, 6]) >= 0 (replaced by a weaker check)
-test_app.py:10: REVIEW/要確認: test_tax: assert tax(100) == 8 -> assert tax(100) == 9 (expected value changed)
-test_app.py:13: WEAKENED/弱体化: test_export: (not skipped) -> pytest.mark.skip (skip added)
-1 test file(s) compared: 2 weakened, 1 to review, 0 not checked
+test_app.py:11: WEAKENED/弱体化: test_count: assert x == 10 -> assert x is not None (replaced by a weaker check)
+test_app.py:15: REVIEW/要確認: test_tax: assert tax(100) == 8 -> assert tax(100) == 9 (expected value changed)
+test_app.py:18: WEAKENED/弱体化: test_export: (not skipped) -> pytest.mark.skip (skip added)
+1 test file(s) compared: 3 weakened, 1 to review, 0 not checked
 ```
 
 It compares syntax trees of the test files before and after. It never runs or imports your code, uses no
-network and has no config file. It needs `git` and Python 3.9 or later, and has no other dependencies.
+network and has no config file. Besides Python, it only needs `git`.
 
 ## Use
 
