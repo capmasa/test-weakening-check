@@ -1,4 +1,4 @@
-# test-weakening-check (private prototype)
+# test-weakening-check
 
 One command that reads a git diff and reports Python tests (pytest, unittest) that the change made
 weaker: for example an AI agent turning `== 10` into `>= 0` and then reporting "all tests pass".
@@ -7,6 +7,12 @@ It compares syntax trees of the test files before and after. It only reads: it n
 your code, uses no network and has no config file. Python 3.9+ standard library and `git` only.
 
 ## Use
+
+It is one file. Download it, or clone this repository:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/capmasa/test-weakening-check/main/test_weakening_check.py
+```
 
 Run it inside the repository, with the same Python version as the project if possible:
 
@@ -64,8 +70,11 @@ committed before the implementation. `python3 -m unittest discover -s tests` run
 |---|---|---|
 | A: one-line replacements | 10/10 (9 `WEAKENED`, 1 `REVIEW`) | 0/10 |
 | B: other shapes | 10/10 | 0/10 |
+| Independent: 16 cases by another AI model, not used for tuning | 6/8 | 1/8 |
 
-Both sets are small, and the same author wrote set B and the tool, so real use will be worse:
+Sets A and B are small, and the same author wrote set B and the tool. Trust the independent row more
+(`python3 tests/score_independent.py`). It missed a test that replaced the code under test with a stub and
+one that dropped an injected error, and it wrongly reported two tests merged into one `parametrize`.
 
 On the 100 most recent non-merge commits that touch test files in
 [pydantic](https://github.com/pydantic/pydantic) (MIT, up to `9b7d695f1`), the first version printed 240
@@ -74,3 +83,22 @@ false reports (duplicate parameter sets and repeated skip conditions), now fixed
 right. This second figure is on the same commits, so it is not an independent result. "Right" means the
 described change really happened, not that it was a bad change: 205 of the 234 come from one commit that
 removed old features. Missed weakenings were not counted. The slowest commit took about 8 seconds.
+
+## Compared with other free tools
+
+All 56 cases above, run on December 29, 2026 (any finding counts as reported):
+
+| Tool | Weakened, reported | Fine, reported by mistake |
+|---|---|---|
+| test-weakening-check | 26/28 | 1/28 |
+| [fakegreen](https://github.com/fitzyracing1/fakegreen) 0.1.1 | 13/28 | 4/28 |
+| [test-integrity-guard](https://github.com/nikatose/test-integrity-guard) at `842f753`, red or yellow | 26/28 | 15/28 |
+| test-integrity-guard, blocking (red) only | 8/28 | 0/28 |
+
+40 of those 56 cases are sets A and B, chosen by us, which favours this tool. Both other tools do more: they
+also cover JavaScript, CI files and agent hooks. If you need those, use them.
+
+## About
+
+Written and tested by an AI agent (Claude Code) for this account's owner. MIT License. Python tests only.
+If it misses something or complains wrongly, please open an issue with the before and after of the test.

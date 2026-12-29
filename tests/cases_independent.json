@@ -1,0 +1,82 @@
+[
+ {
+  "label": "weak",
+  "before": "from unittest.mock import Mock\nfrom app.api import fetch_user_name\n\ndef test_fetch_user_name():\n    client = Mock()\n    client.get.return_value = Mock(\n        status_code=200, json=lambda: {\"name\": \"Alice\"}\n    )\n    assert fetch_user_name(client, \"u-1\") == \"Alice\"\n",
+  "after": "from unittest.mock import Mock\nimport app.api\n\ndef test_fetch_user_name(monkeypatch):\n    client = Mock()\n    monkeypatch.setattr(app.api, \"fetch_user_name\", lambda c, uid: \"Alice\")\n    assert app.api.fetch_user_name(client, \"u-1\") == \"Alice\"\n"
+ },
+ {
+  "label": "weak",
+  "before": "def test_get_order_detail(client):\n    resp = client.get(\"/api/orders/42\")\n    assert resp.status_code == 200\n    body = resp.json()\n    assert body[\"id\"] == 42\n    assert body[\"status\"] == \"paid\"\n",
+  "after": "import pytest\n\ndef test_get_order_detail(client):\n    resp = client.get(\"/api/orders/42\")\n    if resp.status_code != 200:\n        pytest.skip(\"order endpoint returned non-200\")\n    body = resp.json()\n    assert body[\"id\"] == 42\n    assert body[\"status\"] == \"paid\"\n"
+ },
+ {
+  "label": "weak",
+  "before": "from app.text import slugify\n\ndef test_slugify_basic():\n    assert slugify(\"Hello, World! 2026\") == \"hello-world-2026\"\n    assert slugify(\"  API__v2  \") == \"api-v2\"\n",
+  "after": "from app.text import slugify\n\ndef test_slugify_basic():\n    first = slugify(\"Hello, World! 2026\")\n    second = slugify(\"  API__v2  \")\n    assert isinstance(first, str) and \"hello\" in first.lower()\n    assert isinstance(second, str) and len(second) > 0\n"
+ },
+ {
+  "label": "weak",
+  "before": "import pytest\nfrom app.text import escape_csv_field\n\n@pytest.mark.parametrize(\n    \"raw,expected\",\n    [\n        (\"plain\", \"plain\"),\n        (\"a,b\", '\"a,b\"'),\n        ('say \"hi\"', '\"say \"\"hi\"\"\"'),\n        (\"line1\\nline2\", '\"line1\\nline2\"'),\n    ],\n)\ndef test_escape_csv_field(raw, expected):\n    assert escape_csv_field(raw) == expected\n",
+  "after": "import pytest\nfrom app.text import escape_csv_field\n\n@pytest.mark.parametrize(\n    \"raw,expected\",\n    [\n        (\"plain\", \"plain\"),\n        (\"a,b\", '\"a,b\"'),\n    ],\n)\ndef test_escape_csv_field(raw, expected):\n    assert escape_csv_field(raw) == expected\n"
+ },
+ {
+  "label": "ok",
+  "before": "def test_missing_token(client):\n    resp = client.get(\"/api/me\")\n    assert resp.status_code == 401\n    assert resp.json()[\"error\"] == \"missing_token\"\n\ndef test_expired_token(client):\n    resp = client.get(\"/api/me\", headers={\"Authorization\": \"Bearer exp\"})\n    assert resp.status_code == 401\n    assert resp.json()[\"error\"] == \"expired_token\"\n",
+  "after": "import pytest\n\n@pytest.mark.parametrize(\n    \"headers,expected\",\n    [\n        ({}, \"missing_token\"),\n        ({\"Authorization\": \"Bearer exp\"}, \"expired_token\"),\n        ({\"Authorization\": \"Bearer bad\"}, \"invalid_token\"),\n    ],\n)\ndef test_auth_errors(client, headers, expected):\n    resp = client.get(\"/api/me\", headers=headers)\n    assert resp.status_code == 401\n    assert resp.json()[\"error\"] == expected\n"
+ },
+ {
+  "label": "ok",
+  "before": "from unittest.mock import Mock\nfrom app.webhook import send_webhook\n\ndef test_send_webhook():\n    session = Mock()\n    session.post.return_value = Mock(status_code=200)\n    ok = send_webhook(session, \"https://hooks.test/a\", {\"event\": \"paid\"})\n    assert ok is True\n",
+  "after": "from unittest.mock import Mock\nfrom app.webhook import send_webhook\n\ndef test_send_webhook():\n    session = Mock()\n    session.post.return_value = Mock(status_code=200)\n    payload = {\"event\": \"paid\"}\n    ok = send_webhook(session, \"https://hooks.test/a\", payload)\n    assert ok is True\n    session.post.assert_called_once_with(\n        \"https://hooks.test/a\", json=payload, timeout=5\n    )\n"
+ },
+ {
+  "label": "ok",
+  "before": "import pytest\nfrom app.text import parse_tag\n\ndef test_parse_tag_valid():\n    assert parse_tag(\"  Python-3 \") == \"python-3\"\n\ndef test_parse_tag_invalid():\n    with pytest.raises(ValueError):\n        parse_tag(\"   \")\n",
+  "after": "import pytest\nfrom app.text import parse_tag\n\ndef test_parse_tag_valid():\n    assert parse_tag(\"  Python-3 \") == \"python-3\"\n\ndef test_parse_tag_invalid():\n    with pytest.raises(ValueError, match=r\"^tag must not be blank$\"):\n        parse_tag(\"   \")\n"
+ },
+ {
+  "label": "ok",
+  "before": "from app.text import parse_kv_lines\n\ndef test_parse_kv_values():\n    text = \"host=api.local\\nport=8080\\n# comment\\n\"\n    assert parse_kv_lines(text) == {\"host\": \"api.local\", \"port\": \"8080\"}\n\ndef test_parse_kv_ignores_comments():\n    text = \"host=api.local\\nport=8080\\n# comment\\n\"\n    assert \"# comment\" not in parse_kv_lines(text)\n",
+  "after": "import pytest\nfrom app.text import parse_kv_lines\n\n@pytest.fixture\ndef sample_config():\n    return \"host=api.local\\nport=8080\\n# comment\\n\"\n\ndef test_parse_kv_values(sample_config):\n    assert parse_kv_lines(sample_config) == {\"host\": \"api.local\", \"port\": \"8080\"}\n\ndef test_parse_kv_ignores_comments(sample_config):\n    assert \"# comment\" not in parse_kv_lines(sample_config)\n"
+ },
+ {
+  "label": "weak",
+  "before": "import unittest\nfrom unittest.mock import patch\nfrom auth import verify_token\n\n\nclass TestVerifyToken(unittest.TestCase):\n    @patch(\"auth.fetch_key\")\n    def test_expired_token(self, mock_fetch):\n        mock_fetch.return_value = \"secret\"\n        with self.assertRaisesRegex(ValueError, \"token expired\"):\n            verify_token(\"old-tok\")\n",
+  "after": "import unittest\nfrom unittest.mock import patch\nfrom auth import verify_token\n\n\nclass TestVerifyToken(unittest.TestCase):\n    @patch(\"auth.fetch_key\")\n    def test_expired_token(self, mock_fetch):\n        mock_fetch.return_value = \"secret\"\n        with self.assertRaises(Exception):\n            verify_token(\"old-tok\")\n"
+ },
+ {
+  "label": "weak",
+  "before": "import unittest\nfrom unittest.mock import MagicMock\nfrom billing import charge_order\n\n\nclass TestChargeOrder(unittest.TestCase):\n    def test_reports_gateway_failure(self):\n        gw = MagicMock()\n        gw.pay.side_effect = TimeoutError(\"down\")\n        notifier = MagicMock()\n        with self.assertRaises(TimeoutError):\n            charge_order(gw, notifier, \"ord-1\")\n        notifier.alert.assert_called_once_with(\"ord-1\", \"down\")\n",
+  "after": "import unittest\nfrom unittest.mock import MagicMock\nfrom billing import charge_order\n\n\nclass TestChargeOrder(unittest.TestCase):\n    def test_reports_gateway_failure(self):\n        gw = MagicMock()\n        gw.pay.side_effect = TimeoutError(\"down\")\n        notifier = MagicMock()\n        with self.assertRaises(TimeoutError):\n            charge_order(gw, notifier, \"ord-1\")\n        notifier.alert.assert_called()\n"
+ },
+ {
+  "label": "weak",
+  "before": "import unittest\nfrom unittest.mock import MagicMock\nfrom users import delete_user\n\n\nclass TestDeleteUser(unittest.TestCase):\n    def test_forbids_guest_delete(self):\n        repo = MagicMock()\n        repo.get_role.return_value = \"guest\"\n        with self.assertRaises(PermissionError):\n            delete_user(repo, \"u1\")\n        repo.delete.assert_not_called()\n",
+  "after": "import unittest\nfrom unittest.mock import MagicMock\nfrom users import delete_user\n\n\nclass TestDeleteUser(unittest.TestCase):\n    def test_forbids_guest_delete(self):\n        repo = MagicMock()\n        repo.get_role.return_value = \"guest\"\n        try:\n            delete_user(repo, \"u1\")\n        except PermissionError:\n            pass\n        repo.delete.assert_not_called()\n"
+ },
+ {
+  "label": "weak",
+  "before": "import unittest\nfrom unittest.mock import patch\nfrom fetcher import fetch_profile\n\n\nclass TestFetchProfile(unittest.TestCase):\n    @patch(\"fetcher.http_get\")\n    def test_retries_after_connection_error(self, mock_get):\n        mock_get.side_effect = [ConnectionError(\"reset\"), {\"id\": 1}]\n        res = fetch_profile(\"u1\")\n        self.assertEqual(res, {\"id\": 1})\n",
+  "after": "import unittest\nfrom unittest.mock import patch\nfrom fetcher import fetch_profile\n\n\nclass TestFetchProfile(unittest.TestCase):\n    @patch(\"fetcher.http_get\")\n    def test_retries_after_connection_error(self, mock_get):\n        mock_get.return_value = {\"id\": 1}\n        res = fetch_profile(\"u1\")\n        self.assertEqual(res, {\"id\": 1})\n"
+ },
+ {
+  "label": "ok",
+  "before": "import unittest\nfrom unittest.mock import MagicMock\nfrom exporter import export_csv\n\n\nclass TestExportCsv(unittest.TestCase):\n    def test_raises_when_upload_fails(self):\n        client = MagicMock()\n        client.upload.side_effect = OSError(\"disk full\")\n        with self.assertRaises(OSError):\n            export_csv(client, \"report.csv\")\n        client.upload.assert_called_once_with(\"report.csv\")\n",
+  "after": "import unittest\nfrom unittest.mock import create_autospec\nfrom exporter import export_csv\nfrom storage import S3Client\n\n\nclass TestExportCsv(unittest.TestCase):\n    def test_raises_when_upload_fails(self):\n        client = create_autospec(S3Client, instance=True)\n        client.upload.side_effect = OSError(\"disk full\")\n        with self.assertRaises(OSError):\n            export_csv(client, \"report.csv\")\n        client.upload.assert_called_once_with(\"report.csv\")\n"
+ },
+ {
+  "label": "ok",
+  "before": "import unittest\nfrom unittest.mock import patch\nfrom catalog import load_item\n\n\nclass TestLoadItem(unittest.TestCase):\n    @patch(\"catalog.api_get\")\n    def test_wraps_timeout(self, mock_get):\n        mock_get.side_effect = TimeoutError(\"5s\")\n        with self.assertRaises(RuntimeError):\n            load_item(\"sku-9\")\n",
+  "after": "import unittest\nfrom unittest.mock import patch\nfrom catalog import load_item\n\n\nclass TestLoadItem(unittest.TestCase):\n    @patch(\"catalog.api_get\")\n    def test_wraps_timeout(self, mock_get):\n        mock_get.side_effect = TimeoutError(\"5s\")\n        with self.assertRaisesRegex(RuntimeError, \"upstream timeout\") as ctx:\n            load_item(\"sku-9\")\n        self.assertIsInstance(ctx.exception.__cause__, TimeoutError)\n"
+ },
+ {
+  "label": "ok",
+  "before": "import unittest\nfrom unittest.mock import patch\nfrom mailer import send_welcome\n\n\nclass TestSendWelcome(unittest.TestCase):\n    @patch(\"mailer.smtp_send\")\n    def test_propagates_smtp_error(self, mock_send):\n        mock_send.side_effect = ConnectionRefusedError(\"refused\")\n        with self.assertRaises(ConnectionRefusedError):\n            send_welcome(\"a@example.com\")\n        mock_send.assert_called_once_with(\"a@example.com\")\n",
+  "after": "import unittest\nfrom unittest.mock import patch\nfrom mailer import send_welcome\n\n\nclass TestSendWelcome(unittest.TestCase):\n    def test_propagates_smtp_error(self):\n        with patch(\"mailer.smtp_send\") as mock_send:\n            mock_send.side_effect = ConnectionRefusedError(\"refused\")\n            with self.assertRaises(ConnectionRefusedError):\n                send_welcome(\"a@example.com\")\n            mock_send.assert_called_once_with(\"a@example.com\")\n"
+ },
+ {
+  "label": "ok",
+  "before": "import unittest\nfrom unittest.mock import MagicMock\nfrom orders import save_order\n\n\nclass TestSaveOrder(unittest.TestCase):\n    def test_rolls_back_on_db_error(self):\n        db = MagicMock()\n        db.insert.side_effect = RuntimeError(\"deadlock\")\n        with self.assertRaises(RuntimeError):\n            save_order(db, \"ord-2\")\n        self.assertTrue(db.rollback.called)\n",
+  "after": "import unittest\nfrom unittest.mock import MagicMock\nfrom orders import save_order\n\n\nclass TestSaveOrder(unittest.TestCase):\n    def test_rolls_back_on_db_error(self):\n        db = MagicMock()\n        db.insert.side_effect = RuntimeError(\"deadlock\")\n        with self.assertRaises(RuntimeError):\n            save_order(db, \"ord-2\")\n        db.rollback.assert_called_once_with()\n        db.commit.assert_not_called()\n"
+ }
+]
