@@ -5,6 +5,7 @@ import ast
 import builtins
 import copy
 import difflib
+import json
 import os
 import re
 import stat
@@ -1034,35 +1035,75 @@ def read_stdin(parser):
         hint.cancel()
 
 
+def report_json(verdict, findings=(), bad=(), count=0, error=None):
+    print(json.dumps({
+        "verdict": verdict,
+        "findings": [f._asdict() for f in findings],
+        "files_checked": count,
+        "unchecked": [{"path": path, "reason": reason} for path, reason in bad],
+        "error": error,
+    }))
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if self.json_requested:
+            report_json("incomplete", error=message)
+            self.exit(2)
+        super().error(message)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, epilog="exit: 0 nothing weakened, 1 weakened, "
+    parser = Parser(description=__doc__, epilog="exit: 0 nothing weakened, 1 weakened, "
                                      "2 something could not be checked")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--base", metavar="REF", help="compare the working tree with REF "
                         "(default: read a git diff from standard input)")
     source.add_argument("--staged", action="store_true", help="check the staged changes (git diff --cached)")
+    parser.add_argument("--json", action="store_true",
+                        help="write one JSON object with findings (path, line, label, test, before, "
+                             "after, reason), files_checked, unchecked (path, reason), error and "
+                             "verdict (incomplete for errors or unchecked files, empty_input for "
+                             "empty stdin, otherwise weakened, review or pass)")
+    parser.json_requested = "--json" in (sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     from_stdin = args.base is None and not args.staged
-    diff, may_be_forgotten = read_stdin(parser) if from_stdin else (b"", False)
     try:
+        diff, may_be_forgotten = read_stdin(parser) if from_stdin else (b"", False)
         entries, root = load(args.base, diff, args.staged)
     except (Unreadable, OSError) as err:
-        print(f"{UNCHECKED}: {one_line(err)}")
+        if args.json:
+            report_json("incomplete", error=str(err))
+        else:
+            print(f"{UNCHECKED}: {one_line(err)}")
         return 2
     try:
         findings, bad, count = check(entries, root)
     except Exception as err:  # a crash must not look like a verdict
-        print(f"{UNCHECKED}: internal error: {type(err).__name__}: {one_line(err)}")
+        message = f"internal error: {type(err).__name__}: {one_line(err)}"
+        if args.json:
+            report_json("incomplete", error=message)
+        else:
+            print(f"{UNCHECKED}: {message}")
         return 2
-    for f in findings:
-        print(f"{one_line(f.path)}:{f.line}: {f.label}: {f.test}: {f.before} -> {f.after} ({f.reason})")
-    for path, reason in bad:
-        print(f"{one_line(path)}: {UNCHECKED}: {one_line(reason)}")
     weak = sum(f.label == WEAKENED for f in findings)
-    print(f"{count} test file(s) compared: {weak} weakened, {len(findings) - weak} to review, "
-          f"{len(bad)} not checked", flush=True)
+    if args.json:
+        if bad:
+            verdict = "incomplete"
+        elif from_stdin and not diff.strip():
+            verdict = "empty_input"
+        else:
+            verdict = "weakened" if weak else "review" if findings else "pass"
+        report_json(verdict, findings, bad, count)
+    else:
+        for f in findings:
+            print(f"{one_line(f.path)}:{f.line}: {f.label}: {f.test}: {f.before} -> {f.after} ({f.reason})")
+        for path, reason in bad:
+            print(f"{one_line(path)}: {UNCHECKED}: {one_line(reason)}")
+        print(f"{count} test file(s) compared: {weak} weakened, {len(findings) - weak} to review, "
+              f"{len(bad)} not checked", flush=True)
     if may_be_forgotten and not diff.strip():  # normal when nothing changed, so not an error
         print("note: the diff on standard input was empty, so nothing was checked. "
               "To compare with a branch use --base main; for staged changes use --staged.", file=sys.stderr)
