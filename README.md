@@ -1,1 +1,76 @@
 # test-weakening-check (private prototype)
+
+One command that reads a git diff and reports Python tests (pytest, unittest) that the change made
+weaker: for example an AI agent turning `== 10` into `>= 0` and then reporting "all tests pass".
+
+It compares syntax trees of the test files before and after. It only reads: it never runs or imports
+your code, uses no network and has no config file. Python 3.9+ standard library and `git` only.
+
+## Use
+
+Run it inside the repository, with the same Python version as the project if possible:
+
+```sh
+git diff | python3 test_weakening_check.py         # unstaged changes
+python3 test_weakening_check.py --base main        # working tree (with untracked tests) against main
+```
+
+```
+test_app.py:4: WEAKENED/弱体化: test_total: assert total() == 10 -> assert total() >= 0 (replaced by a weaker check)
+test_app.py:4: REVIEW/要確認: test_total: assert total() == 10 -> assert total() == 9 (expected value changed)
+test_bad.py: NOT CHECKED/点検できず: cannot parse: invalid syntax (<unknown>, line 1)
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Nothing weakened. **`REVIEW` lines may still be printed: read them.** |
+| 1 | At least one `WEAKENED` line (also when some files were not checked) |
+| 2 | Nothing weakened was found, but something could not be checked. This is not a pass. |
+
+A changed expected value alone exits 0, because it is right when the specification changed. The tool
+cannot tell which case it is. For removed code, the line number is that of the old file.
+
+**For AI agents:** run it after every change that touches tests. For each `WEAKENED` or `REVIEW` line,
+restore the check or tell the user what changed and why. Do not report a plain "tests pass".
+
+## What it reports
+
+- `WEAKENED`: test, check or parameter set removed; check that can never fail (`assert True`,
+  `x == x`, `or True`, failure swallowed by `except`); weaker comparison, wider tolerance or exception;
+  skip, xfail or early return added; check now under a new `if`
+- `REVIEW`: expected value, exception, message or parameter set changed; check rewritten
+
+Renames, moves between files, reformatting, split tests and simple helper functions are followed.
+
+## What it cannot do
+
+- It does not judge intent. Deleting a feature together with its tests is reported as `WEAKENED`.
+- It misses weakening outside the checks: changed inputs, fixtures, `conftest.py`, mocks that replace the
+  code under test, pytest/CI settings, special cases in the product code.
+- It only looks at `test*.py` and `*_test.py`, and only at tests that already existed. A new test that
+  checks nothing is not reported.
+- It does not evaluate names: `timezone.utc` to `UTC` is a `REVIEW` even though both are equal.
+- A test that is renamed and rewritten at once may be reported as removed.
+- Helpers imported from other files, custom assertion libraries and `pytest_generate_tests` are not followed.
+- Syntax newer than the Python running the tool is `NOT CHECKED`. So are merge (`--cc`) diffs, and diffs
+  whose full files are not in the current repository.
+
+## Evaluation
+
+`python3 tests/score.py` (`-v` for details) runs two sets of 20 cases (1-10 weakened, 11-20 fine) that were
+committed before the implementation. `python3 -m unittest discover -s tests` runs the edge cases.
+
+| Set | Weakened, reported | Fine, reported by mistake |
+|---|---|---|
+| A: one-line replacements | 10/10 (9 `WEAKENED`, 1 `REVIEW`) | 0/10 |
+| B: other shapes | 10/10 | 0/10 |
+
+Both sets are small, and the same author wrote set B and the tool, so real use will be worse:
+
+On the 100 most recent non-merge commits that touch test files in
+[pydantic](https://github.com/pydantic/pydantic) (MIT, up to `9b7d695f1`), the first version printed 240
+`WEAKENED` and 127 `REVIEW` lines; 14 of 20 sampled lines were right by eye. That run showed two causes of
+false reports (duplicate parameter sets and repeated skip conditions), now fixed: 234 and 113 lines, 15 of 20
+right. This second figure is on the same commits, so it is not an independent result. "Right" means the
+described change really happened, not that it was a bad change: 205 of the 234 come from one commit that
+removed old features. Missed weakenings were not counted. The slowest commit took about 8 seconds.

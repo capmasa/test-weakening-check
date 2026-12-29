@@ -83,13 +83,13 @@ def parse_diff(data):
                 cur["note"] = "bad hunk header"
                 continue
             want = [int(m[2] or 1), int(m[4] or 1)]
-            sides = ([], [])
+            sides, last = ([], []), b" "
             while i < len(lines) and (len(sides[0]) < want[0] or len(sides[1]) < want[1]
                                       or lines[i][:1] == b"\\"):
                 tag, text = lines[i][:1], lines[i][1:]
                 if tag == b"\\":
                     for side in ((0, 1) if last == b" " else (0,) if last == b"-" else (1,)):
-                        sides[side][-1] = sides[side][-1].rstrip(b"\n")
+                        sides[side][-1:] = [t.rstrip(b"\n") for t in sides[side][-1:]]
                 elif tag in (b" ", b"-", b"+", b"\n"):
                     if tag != b"+":
                         sides[0].append(text or b"\n")
@@ -202,6 +202,12 @@ class Normalize(ast.NodeTransformer):
                 return ast.Constant(fold(a.value, b.value))
             except (ArithmeticError, ValueError):
                 pass
+        return node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if getattr(node.func, "id", "") == "dict" and not node.args and all(k.arg for k in node.keywords):
+            return ast.Dict([ast.Constant(k.arg) for k in node.keywords], [k.value for k in node.keywords])
         return node
 
     def visit_UnaryOp(self, node):
@@ -318,6 +324,8 @@ def read_condition(node, negated=False):
 
 def read_call(call):
     """Checks made by an assertion-style call, or None when it is not one."""
+    if not isinstance(call, ast.Call):  # a dict(...) call became a literal
+        return None
     name, args = last_name(call.func), call.args
     low = name.lower().replace("_", "")
     mock = re.match(r"assert_(?:called|awaited)_?(once_with|once|with|)$", name)
@@ -359,7 +367,7 @@ def read_raises(call, body, env):
     exc = args[0] if args else exc
     names = tuple(sorted(last_name(e) or dump(e) for e in (
         exc.elts if isinstance(exc, ast.Tuple) else [exc] if exc else [])))
-    match = next((k.value for k in call.keywords if k.arg in ("match", "expected_regex")), None)
+    match = next((k.value for k in call.keywords if k.arg in ("match", "expected_regex", "check")), None)
     rest = args[1:]
     if name.endswith(("Regex", "Message")) and rest:
         match, rest = rest[0], rest[1:]
@@ -767,16 +775,16 @@ def compare_params(b, a, report):
             if p.cases is None and q.cases is None and p.whole != q.whole:
                 report(REVIEW, a, q.line, "parameter source", "other source", "parameters changed")
             continue
-        old, new = Counter(c[0] for c in p.cases if not c[1]), Counter(c[0] for c in q.cases if not c[1])
+        old, new = {c[0] for c in p.cases if not c[1]}, {c[0] for c in q.cases if not c[1]}
         gone, came = old - new, new - old
         if not gone:
             continue
         first = text(next(c[2] for c in p.cases if c[0] in gone))
-        n, m = sum(gone.values()), sum(came.values())
+        n, m = len(gone), len(came)
         skipped = [c for c in q.cases if c[1] and c[0] in gone]
         if skipped:
             report(WEAKENED, a, q.line, first, "skip/xfail", f"{len(skipped)} parameter set(s) skipped")
-        elif p.names != q.names and len(q.cases) >= len(p.cases):
+        elif p.names != q.names and len(new) >= len(old):
             continue
         elif n > m:
             report(WEAKENED, a, q.line, first, "(removed)", f"{n - m} fewer parameter set(s)")
@@ -787,13 +795,12 @@ def compare_params(b, a, report):
 
 def compare_escapes(b, a, report):
     """New skips, xfails and early returns. True when nothing after them runs."""
-    old = Counter(m[0] for m in b.marks)
-    new = Counter(m[0] for m in a.marks)
+    old, new = {m[0] for m in b.marks}, {m[0] for m in a.marks}
     everything = False
     rank = {"conditional skip": 1, "xfail": 2, "skip": 2}
     added = [(m, node) for m, node in a.marks if m in new - old]
     worse = max([rank[m[0]] for m, _ in added], default=0) > max([rank[m[0]] for m in old - new], default=0)
-    if added and (len(a.marks) > len(b.marks) or worse):
+    if added and (len(new) > len(old) or worse):
         mark, node = added[0]
         report(WEAKENED, a, node.lineno, "(not skipped)" if not b.marks else text(b.marks[0][1]),
                text(node), f"{mark[0]} added")
@@ -898,9 +905,9 @@ def load(base, stdin):
         if stdin.strip() and not entries:
             raise Unreadable("the input is not a git diff")
         return entries, root
-    if not root:
-        raise Unreadable("--base needs a git repository")
-    commit = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}", cwd=root) \
+    if not root or base.startswith("-"):
+        raise Unreadable("--base needs a git repository and a valid ref")
+    commit = git("rev-parse", "--verify", base + "^{commit}", cwd=root) \
         .split()[-1].decode()
     entries = parse_diff(git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "-M",
                              "--src-prefix=a/", "--dst-prefix=b/", commit, "--", cwd=root))
@@ -951,7 +958,11 @@ def main(argv=None):
     except (Unreadable, OSError) as err:
         print(f"{UNCHECKED}: {err}")
         return 2
-    findings, bad, count = check(entries, root)
+    try:
+        findings, bad, count = check(entries, root)
+    except Exception as err:  # a crash must not look like a verdict
+        print(f"{UNCHECKED}: internal error: {type(err).__name__}: {err}")
+        return 2
     for f in findings:
         print(f"{f.path}:{f.line}: {f.label}: {f.test}: {f.before} -> {f.after} ({f.reason})")
     for path, reason in bad:
