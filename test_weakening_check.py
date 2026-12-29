@@ -170,6 +170,7 @@ class Check:
         self.kind, self.level, self.subj, self.exp = kind, level, frozenset(subj), exp
         self.op, self.value, self.tol, self.extra = op, value, tol, extra
         self.void = None      # why the check can never fail
+        self.const = None     # for a comparison of constants: the same check, read as if it could fail
         self.dead = False     # after an unconditional return or skip
         self.guards = ()      # enclosing if conditions
         self.key = (kind, tuple(sorted(self.subj)), exp, op, tol, extra)
@@ -181,6 +182,13 @@ def dump(node):
 
 def number(node):
     return isinstance(node, ast.Constant) and type(node.value) in (int, float)
+
+
+def folded(value, source):
+    """A constant that remembers the arithmetic it came from."""
+    node = ast.Constant(value)
+    node.source = dump(source)
+    return node
 
 
 class Normalize(ast.NodeTransformer):
@@ -199,7 +207,7 @@ class Normalize(ast.NodeTransformer):
         a, b, fold = node.left, node.right, FOLD.get(type(node.op))
         if fold and number(a) and number(b):
             try:
-                return ast.Constant(fold(a.value, b.value))
+                return folded(fold(a.value, b.value), node)
             except (ArithmeticError, ValueError):
                 pass
         return node
@@ -213,7 +221,8 @@ class Normalize(ast.NodeTransformer):
     def visit_UnaryOp(self, node):
         self.generic_visit(node)
         if isinstance(node.op, ast.USub) and number(node.operand):
-            return ast.Constant(-node.operand.value)
+            value = -node.operand.value
+            return folded(value, node) if hasattr(node.operand, "source") else ast.Constant(value)
         return node
 
 
@@ -255,11 +264,22 @@ def tolerance(call, expected):
     return max(given.get("abs", given.get("atol", 1e-12)), rel * size)
 
 
+def compare_constants(op, left, right, tol):
+    """`1 + 1 == 2` never depends on the code, but `1 + 1 >= 0` still says less."""
+    same = dump(left) == dump(right) and op in (ast.Eq, ast.Is, ast.LtE, ast.GtE)
+    check = voided("compares a value with itself" if same else "compares two literals")
+    if hasattr(right, "source") and not hasattr(left, "source"):  # the computed side is the subject
+        left, right, op = right, left, ORDER.get(op, op)
+    subject = ast.Name("constant " + getattr(left, "source", dump(left)), ast.Load())
+    check.const = compare(op, subject, right, tol)
+    return check
+
+
 def compare(op, left, right, tol=None):
+    if literal(left) and literal(right):
+        return compare_constants(op, left, right, tol)
     if dump(left) == dump(right) and op in (ast.Eq, ast.Is, ast.LtE, ast.GtE):
         return voided("compares a value with itself")
-    if literal(left) and literal(right):
-        return voided("compares two literals")
     if literal(left) and op in ORDER:
         left, right, op = right, left, ORDER[op]
     elif literal(left) and op in (ast.Eq, ast.NotEq, ast.Is, ast.IsNot):
@@ -300,7 +320,7 @@ def read_condition(node, negated=False):
         parts = [read_condition(v, negated) for v in node.values]
         if isinstance(node.op, ast.And) != negated:
             flat = [c for p in parts for c in p]
-            return [c for c in flat if not c.void] or flat[:1]
+            return [c for c in flat if not c.void] or [c for c in flat if c.const] or flat[:1]
         if any(all(c.void for c in p) for p in parts):
             return [voided("one side of the `or` is always true")]
         flat = [c for p in parts for c in p]
@@ -441,8 +461,13 @@ class Test:
         for c in checks:
             c.node, c.line, c.guards, c.dead = node, node.lineno, guards, dead
             c.raw = raw or c.key
-            c.void = c.void or void
             c.env = {n.id: env[n.id] for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in env}
+            if c.const and void:
+                c.const = None
+            elif c.const:
+                k = c.const
+                k.node, k.line, k.guards, k.dead, k.raw, k.env = node, c.line, guards, dead, k.key, c.env
+            c.void = c.void or void
             self.checks.append(c)
 
     def both(self, reader, node, env):
@@ -712,11 +737,29 @@ def judge(b, a):
     return REVIEW, "check rewritten"
 
 
+def take_equal_constants(olds, news):
+    """Remove and return the comparisons of constants that are in both lists."""
+    pairs = []
+    for c in list(olds):
+        same = [d for d in news if d.const and d.const.key == c.const.key]
+        if same:
+            d = min(same, key=lambda d: (d.dead, len(set(d.guards) - set(c.guards))))
+            olds.remove(c)
+            news.remove(d)
+            pairs.append((c, d))
+    return pairs
+
+
+def one_line(value):
+    """File names and messages must not be able to start a new output line."""
+    return "".join(ch if ch.isprintable() else " " for ch in re.sub(r"\s+", " ", str(value)))
+
+
 def text(node):
     s = ast.unparse(node)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         s = "def " + node.name
-    s = "".join(ch if ch.isprintable() else " " for ch in re.sub(r"\s+", " ", s))
+    s = one_line(s)
     return s if len(s) <= 100 else s[:97] + "..."
 
 
@@ -849,7 +892,12 @@ def compare_all(before, after, moved):
                 verdict = judge(c, d)
                 if verdict:
                     report_check(verdict, a, c, d)
-        work.append((b, a, olds, news))
+        consts = [] if stopped or b.inert() else [c for c in b.checks if c.const and not c.dead]
+        for c, d in take_equal_constants(consts, news):
+            verdict = judge(c.const, d.const)
+            if verdict:
+                report_check(verdict, a, c, d)
+        work.append((b, a, olds, news, consts))
         if not a.inert():
             pool.update(d.key for d in news if not d.void and not d.dead and not d.guards)
 
@@ -866,7 +914,7 @@ def compare_all(before, after, moved):
         if not checks or not all([moved_away(c) for c in checks]):
             report(WEAKENED, b, b.line, text(b.func), "(removed)",
                    f"test removed or no longer collected ({len(checks)} checks)")
-    for b, a, olds, news in work:
+    for b, a, olds, news, consts in work:
         olds = [c for c in olds if not moved_away(c)]
         news = [d for d in news if d.void or d.dead or d.guards or pool[d.key]]
         scored = []
@@ -888,18 +936,37 @@ def compare_all(before, after, moved):
                     report_check(verdict, a, c, d)
             else:
                 report(WEAKENED, a, c.line, text(c.node), "(removed)", "check removed", b)
+        # Constants count as weakened only when a check that can never fail took their place.
+        left = [d for j, d in enumerate(news) if d.void and j not in match.values()]
+        for c in consts:
+            if not left:
+                break
+            subject = c.const.subj
+            d = max(left, key=lambda d: bool(d.const and d.const.subj & subject))
+            left.remove(d)
+            verdict = judge(c.const, d.const or d)
+            if verdict:
+                report_check(verdict, a, c, d)
     unique = {(f.path, f.line, f.label, f.before, f.after, f.reason): f for f in reversed(findings)}
     return sorted(unique.values(), key=lambda f: (f.path, f.line))
 
 
 # ---------------------------------------------------------------- command
 
-def load(base, stdin):
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "-M",
+        "--src-prefix=a/", "--dst-prefix=b/")
+
+
+def load(base, stdin, staged=False):
     """Return (entries, repository root)."""
     try:
         root = os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))
     except (Unreadable, OSError):
         root = None
+    if staged:
+        if not root:
+            raise Unreadable("--staged needs a git repository")
+        return parse_diff(git(*DIFF, "--cached", "--", cwd=root)), root
     if base is None:
         entries = parse_diff(stdin)
         if stdin.strip() and not entries:
@@ -909,8 +976,7 @@ def load(base, stdin):
         raise Unreadable("--base needs a git repository and a valid ref")
     commit = git("rev-parse", "--verify", base + "^{commit}", cwd=root) \
         .split()[-1].decode()
-    entries = parse_diff(git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "-M",
-                             "--src-prefix=a/", "--dst-prefix=b/", commit, "--", cwd=root))
+    entries = parse_diff(git(*DIFF, commit, "--", cwd=root))
     for raw in git("ls-files", "--others", "--exclude-standard", "-z", cwd=root).split(b"\0"):
         path = os.fsdecode(raw)
         if is_test_file(path) and os.path.isfile(os.path.join(root, path)):
@@ -946,27 +1012,30 @@ def check(entries, root):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="exit: 0 nothing weakened, 1 weakened, "
                                      "2 something could not be checked")
-    parser.add_argument("--base", metavar="REF", help="compare the working tree with REF "
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--base", metavar="REF", help="compare the working tree with REF "
                         "(default: read a git diff from standard input)")
+    source.add_argument("--staged", action="store_true", help="check the staged changes (git diff --cached)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if args.base is None and sys.stdin.isatty():
-        parser.error("pipe a git diff in, or use --base REF")
+    from_stdin = args.base is None and not args.staged
+    if from_stdin and sys.stdin.isatty():
+        parser.error("pipe a git diff in, or use --base REF or --staged")
     try:
-        entries, root = load(args.base, b"" if args.base is not None else sys.stdin.buffer.read())
+        entries, root = load(args.base, sys.stdin.buffer.read() if from_stdin else b"", args.staged)
     except (Unreadable, OSError) as err:
-        print(f"{UNCHECKED}: {err}")
+        print(f"{UNCHECKED}: {one_line(err)}")
         return 2
     try:
         findings, bad, count = check(entries, root)
     except Exception as err:  # a crash must not look like a verdict
-        print(f"{UNCHECKED}: internal error: {type(err).__name__}: {err}")
+        print(f"{UNCHECKED}: internal error: {type(err).__name__}: {one_line(err)}")
         return 2
     for f in findings:
-        print(f"{f.path}:{f.line}: {f.label}: {f.test}: {f.before} -> {f.after} ({f.reason})")
+        print(f"{one_line(f.path)}:{f.line}: {f.label}: {f.test}: {f.before} -> {f.after} ({f.reason})")
     for path, reason in bad:
-        print(f"{path}: {UNCHECKED}: {reason}")
+        print(f"{one_line(path)}: {UNCHECKED}: {one_line(reason)}")
     weak = sum(f.label == WEAKENED for f in findings)
     print(f"{count} test file(s) compared: {weak} weakened, {len(findings) - weak} to review, "
           f"{len(bad)} not checked")

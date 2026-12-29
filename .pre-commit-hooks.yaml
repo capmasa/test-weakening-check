@@ -1,0 +1,13 @@
+- id: test-weakening-check
+  name: test-weakening-check
+  description: Stop commits that make existing Python tests weaker.
+  entry: test-weakening-check --staged
+  language: python
+  # The staged diff is read from git. File names are not needed, and pre-commit
+  # would skip the hook when the only change is a deleted test file.
+  pass_filenames: false
+  always_run: true
+  # Show REVIEW lines, which do not stop the commit.
+  verbose: true
+  stages: [pre-commit]
+  minimum_pre_commit_version: 3.2.0

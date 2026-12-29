@@ -18,6 +18,7 @@ Run it inside the repository, with the same Python version as the project if pos
 
 ```sh
 git diff | python3 test_weakening_check.py         # unstaged changes
+python3 test_weakening_check.py --staged           # staged changes
 python3 test_weakening_check.py --base main        # working tree (with untracked tests) against main
 ```
 
@@ -35,6 +36,44 @@ test_bad.py: NOT CHECKED/点検できず: cannot parse: invalid syntax (<unknown
 
 A changed expected value alone exits 0, because it is right when the specification changed. The tool
 cannot tell which case it is. For removed code, the line number is that of the old file.
+
+### pre-commit
+
+Add this to `.pre-commit-config.yaml` ([pre-commit](https://pre-commit.com) 3.2 or later), then run
+`pre-commit install`:
+
+```yaml
+repos:
+  - repo: https://github.com/capmasa/test-weakening-check
+    rev: v0.1.0
+    hooks:
+      - id: test-weakening-check
+```
+
+It checks the staged changes and stops the commit on exit codes 1 and 2. If a weakening is intended, skip it
+once with `SKIP=test-weakening-check git commit`. `pre-commit run --all-files` finds nothing when nothing is
+staged, so in CI use the action.
+
+### GitHub Actions
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test-weakening-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2  # the merge commit and the base it is compared with
+      - uses: capmasa/test-weakening-check@v0.1.0
+        with:
+          warn-only: false  # true: report without failing the job, also for exit code 2
+```
+
+The result is in the job summary and the log. Only the `pull_request` event is supported. Nothing is sent
+anywhere; with a shallower checkout, the action fetches the base commit from your own repository.
 
 **For AI agents:** run it after every change that touches tests. For each `WEAKENED` or `REVIEW` line,
 restore the check or tell the user what changed and why. Do not report a plain "tests pass".
@@ -58,13 +97,16 @@ Renames, moves between files, reformatting, split tests and simple helper functi
 - It does not evaluate names: `timezone.utc` to `UTC` is a `REVIEW` even though both are equal.
 - A test that is renamed and rewritten at once may be reported as removed.
 - Helpers imported from other files, custom assertion libraries and `pytest_generate_tests` are not followed.
+- A comparison of constants (`1 + 1 == 2`) is only compared with a check that also can never fail. Removing it
+  from a test that stays is not reported.
 - Syntax newer than the Python running the tool is `NOT CHECKED`. So are merge (`--cc`) diffs, and diffs
   whose full files are not in the current repository.
 
 ## Evaluation
 
 `python3 tests/score.py` (`-v` for details) runs two sets of 20 cases (1-10 weakened, 11-20 fine) that were
-committed before the implementation. `python3 -m unittest discover -s tests` runs the edge cases.
+committed before the implementation. `python3 -m unittest discover -s tests` runs the edge cases
+and the `--staged` and action tests.
 
 | Set | Weakened, reported | Fine, reported by mistake |
 |---|---|---|

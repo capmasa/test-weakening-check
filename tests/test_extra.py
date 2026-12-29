@@ -42,6 +42,41 @@ class Edges(unittest.TestCase):
             with self.subTest(after=after):
                 self.assertEqual(labels(before, after), {"WEAKENED"})
 
+    def test_constants_weakened(self):
+        old = func("assert 1+1 == 2")
+        for before, after in [
+            (old, func("assert 1+1 >= 0")),
+            (old, func("assert 0 <= 1+1")),
+            (old, func("assert 1+1 != 3")),
+            (old, func("assert 1+1")),
+            (old, func("assert True")),
+            (old, func("if DEBUG:", "    assert 1+1 == 2")),
+            (old, func("try:", "    assert 1+1 == 2", "except AssertionError:", "    pass")),
+            (func("assert 2 == 1+1"), func("assert 1+1 >= 0")),
+            (func("assert 2 == 2"), func("assert 2 >= 0")),
+            (func("assert 1+1 < 3"), func("assert 1+1 < 300")),
+            (func("assert 0.1+0.2 == pytest.approx(0.3)"), func("assert 0.1+0.2 == pytest.approx(0.3, abs=9)")),
+            (func("x = 1+1", "assert x == 2"), func("x = 1+1", "assert x >= 0")),
+            (func("self.assertEqual(1+1, 2)"), func("self.assertGreaterEqual(1+1, 0)")),
+            (func("assert 1+1 == 2 and 2+2 == 4"), func("assert 1+1 == 2 and 2+2 >= 0")),
+            (func("assert g() == 1", "assert 1+1 == 2"), func("assert g() == 1", "assert 1+1 >= 0")),
+            (func("assert g() == 2"), func("assert 1+1 == 2")),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(labels(before, after), {"WEAKENED"})
+
+    def test_constants_other(self):
+        self.assertEqual(labels(func("assert 1+1 == 2"), func("assert 1+1 == 3")), {"REVIEW"})
+        for before, after in [
+            (func("assert 1+1 == 2"), func("assert 2 == 1 + 1")),
+            (func("assert 1+1 >= 0"), func("assert 1+1 == 2")),
+            (func("assert 1+1 == 2"), func("assert g() == 2")),  # a placeholder became a real check
+            (func("assert 1+1 == 2", "assert g() == 2"), func("assert g() == 2")),
+            (func("assert 1+1 == 2"), func("assert 1+1 == 2", "assert 2 >= 0")),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(labels(before, after), set())
+
     def test_review(self):
         self.assertEqual(labels(func("e = 10", "assert g() == e"), func("e = 9", "assert g() == e")), {"REVIEW"})
         self.assertEqual(labels(PARAMS % "1, 2", PARAMS % "1, 3"), {"REVIEW"})

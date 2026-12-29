@@ -1,0 +1,82 @@
+name: test-weakening-check
+description: Report existing Python tests that a pull request makes weaker.
+inputs:
+  warn-only:
+    description: "'true' reports problems without failing the job."
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        WARN_ONLY: ${{ inputs.warn-only }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0
+        out=$(mktemp)
+        patch=$(mktemp)
+        trap 'rm -f "$out" "$patch"' EXIT
+
+        finish() {  # $1: 0 nothing weakened, 1 weakened, 2 not checked
+          {
+            echo "### test-weakening-check"
+            echo
+            case "$1" in
+              0) echo "Nothing weakened. Read any REVIEW lines below." ;;
+              1) echo "**Weakened tests found.**" ;;
+              *) echo "**Not everything could be checked. This is not a pass.**" ;;
+            esac
+            echo
+            head -n 300 "$out" | sed 's/^/    /'  # indented: shown as plain text
+            if [ "$(wc -l < "$out")" -gt 300 ]; then
+              echo
+              echo "Only the first 300 lines are shown. The job log has all of them."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # File names come from the pull request: do not let them act as workflow commands.
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          cat "$out"
+          echo "::$token::"
+          if [ "$1" -eq 0 ]; then exit 0; fi
+          if [ "$WARN_ONLY" = true ]; then
+            echo "::warning title=test-weakening-check::Exit code $1. See the job summary."
+            exit 0
+          fi
+          echo "::error title=test-weakening-check::Exit code $1. See the job summary."
+          exit "$1"
+        }
+        give_up() {
+          echo "NOT CHECKED: $1" >> "$out"
+          finish 2
+        }
+
+        case "$WARN_ONLY" in
+          true|false) ;;
+          *) WARN_ONLY=false; give_up "warn-only must be 'true' or 'false'" ;;
+        esac
+        [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || give_up "only the pull_request event is supported"
+        head=$(git rev-parse --verify HEAD 2>> "$out") || give_up "run actions/checkout before this action"
+
+        # The default checkout is a merge of the pull request into the base branch:
+        # its first parent is the base. The raw commit names it even in a shallow clone.
+        parents=$(git cat-file commit "$head" | sed -n '1,/^$/s/^parent //p')
+        if [ "$head" = "${GITHUB_SHA:-}" ] && [ "$(echo "$parents" | wc -l)" -ge 2 ]; then
+          base=${parents%%$'\n'*}
+          if ! git cat-file -e "$base^{commit}" 2> /dev/null; then
+            git fetch --quiet --no-tags --depth=1 origin "$base" 2>> "$out" ||
+              give_up "the base commit is missing; set fetch-depth: 2 on actions/checkout"
+          fi
+        else
+          base=$(git merge-base "$BASE_SHA" "$head" 2>> "$out") ||
+            give_up "no common commit with the base; use the default ref or fetch-depth: 0 on actions/checkout"
+        fi
+
+        git diff --no-ext-diff --no-textconv --no-color --full-index -M \
+          --src-prefix=a/ --dst-prefix=b/ "$base" "$head" -- > "$patch" 2>> "$out" ||
+          give_up "git diff failed"
+        code=0
+        python3 -I "$GITHUB_ACTION_PATH/test_weakening_check.py" < "$patch" >> "$out" 2>&1 || code=$?
+        case "$code" in 0|1|2) ;; *) give_up "the check stopped with exit code $code" ;; esac
+        finish "$code"

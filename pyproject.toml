@@ -1,0 +1,16 @@
+# Lets pre-commit install the command. The tool itself is one file without dependencies.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "test-weakening-check"
+version = "0.1.0"
+description = "Report Python tests that a change made weaker"
+requires-python = ">=3.9"
+
+[project.scripts]
+test-weakening-check = "test_weakening_check:main"
+
+[tool.setuptools]
+py-modules = ["test_weakening_check"]
