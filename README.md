@@ -57,10 +57,14 @@ test_bad.py: NOT CHECKED/点検できず: cannot parse: invalid syntax (<unknown
 |---|---|
 | 0 | Nothing weakened. **`REVIEW` lines may still be printed: read them.** |
 | 1 | At least one `WEAKENED` line (also when some files were not checked) |
-| 2 | Nothing weakened was found, but something could not be checked. This is not a pass. |
+| 2 | Nothing weakened was found, but something could not be checked, or no diff was given. This is not a pass. |
 
 A changed expected value alone exits 0, because it is right when the specification changed. The tool
 cannot tell which case it is. For removed code, the line number is that of the old file.
+
+Without `--base` or `--staged`, the diff must come from standard input. If there is none (a terminal or
+`/dev/null`), the command shows how to use it and exits 2. An empty pipe exits 0, because `git diff` prints
+nothing when nothing changed, with a note on standard error that nothing was checked.
 
 ### pre-commit
 
@@ -70,7 +74,7 @@ Add this to `.pre-commit-config.yaml` ([pre-commit](https://pre-commit.com) 3.2 
 ```yaml
 repos:
   - repo: https://github.com/capmasa/test-weakening-check
-    rev: v0.2.0
+    rev: v0.2.1
     hooks:
       - id: test-weakening-check
 ```
@@ -92,7 +96,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2  # the merge commit and the base it is compared with
-      - uses: capmasa/test-weakening-check@v0.2.0
+      - uses: capmasa/test-weakening-check@v0.2.1
         with:
           warn-only: false  # true: report without failing the job, also for exit code 2
 ```

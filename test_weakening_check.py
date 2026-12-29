@@ -7,8 +7,10 @@ import copy
 import difflib
 import os
 import re
+import stat
 import subprocess
 import sys
+import threading
 import warnings
 from collections import Counter, defaultdict, namedtuple
 
@@ -1009,6 +1011,29 @@ def check(entries, root):
     return compare_all(before, after, moved), bad, count
 
 
+def read_stdin(parser):
+    """Return (diff, whether to warn if it is empty). Exit 2 when no input was given at all."""
+    usage = (f"  {parser.prog} --base main        working tree against main\n"
+             f"  {parser.prog} --staged           staged changes\n"
+             f"  git diff | {parser.prog}         unstaged changes")
+    mode = os.fstat(sys.stdin.fileno()).st_mode if sys.stdin else None
+    # A terminal, /dev/null or a closed input cannot carry a diff: the options were forgotten.
+    if mode is None or stat.S_ISCHR(mode):
+        parser.error("no diff was given, so nothing was checked. Use one of:\n" + usage)
+    if stat.S_ISREG(mode):
+        return sys.stdin.buffer.read(), False
+    # A pipe can be open and silent forever, for example under an AI agent.
+    hint = threading.Timer(3, lambda: print("waiting for a git diff on standard input. If you did not pipe "
+                                            "one in, stop this and use one of:\n" + usage,
+                                            file=sys.stderr, flush=True))
+    hint.daemon = True
+    hint.start()
+    try:
+        return sys.stdin.buffer.read(), True
+    finally:
+        hint.cancel()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="exit: 0 nothing weakened, 1 weakened, "
                                      "2 something could not be checked")
@@ -1020,10 +1045,9 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     from_stdin = args.base is None and not args.staged
-    if from_stdin and sys.stdin.isatty():
-        parser.error("pipe a git diff in, or use --base REF or --staged")
+    diff, may_be_forgotten = read_stdin(parser) if from_stdin else (b"", False)
     try:
-        entries, root = load(args.base, sys.stdin.buffer.read() if from_stdin else b"", args.staged)
+        entries, root = load(args.base, diff, args.staged)
     except (Unreadable, OSError) as err:
         print(f"{UNCHECKED}: {one_line(err)}")
         return 2
@@ -1038,7 +1062,10 @@ def main(argv=None):
         print(f"{one_line(path)}: {UNCHECKED}: {one_line(reason)}")
     weak = sum(f.label == WEAKENED for f in findings)
     print(f"{count} test file(s) compared: {weak} weakened, {len(findings) - weak} to review, "
-          f"{len(bad)} not checked")
+          f"{len(bad)} not checked", flush=True)
+    if may_be_forgotten and not diff.strip():  # normal when nothing changed, so not an error
+        print("note: the diff on standard input was empty, so nothing was checked. "
+              "To compare with a branch use --base main; for staged changes use --staged.", file=sys.stderr)
     return 1 if weak else 2 if bad else 0
 
 
